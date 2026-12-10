@@ -1,10 +1,11 @@
 package com.tik.zbb.command;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.arguments.*;
+import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
 import com.tik.zbb.config.ConfigManager;
 import com.tik.zbb.config.annotations.Range;
 import com.tik.zbb.config.annotations.ResourceLocationRegistry;
@@ -12,19 +13,28 @@ import com.tik.zbb.config.annotations.ResourceLocationSemantics;
 import com.tik.zbb.config.edit.*;
 import com.tik.zbb.config.runtime.ConfigLoadResult;
 import com.tik.zbb.config.schema.*;
+import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.DimensionArgument;
+import net.minecraft.commands.arguments.DoubleArgument;
+import net.minecraft.commands.arguments.FloatArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
-import net.minecraft.commands.arguments.ResourceKeyArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.ResourceArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.commands.suggestions.SuggestionProviders;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.server.permissions.Permissions;
 import net.minecraft.world.entity.MobCategory;
 
 import java.util.*;
 
 import static net.minecraft.commands.Commands.argument;
+import static net.minecraft.commands.Commands.hasPermission;
 import static net.minecraft.commands.Commands.literal;
 
 public final class ZbbConfigCommand
@@ -40,7 +50,7 @@ public final class ZbbConfigCommand
     {
         dispatcher.register(literal("zbb")
                 .then(literal("config")
-                        .requires(source -> source.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER))
+                        .requires(hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
                         .then(listCommand())
                         .then(getCommand())
                         .then(editCommand(ConfigEditOperation.SET))
@@ -144,27 +154,27 @@ public final class ZbbConfigCommand
     {
         if (isMap(descriptor.kind()))
         {
-            return argument(KEY_ARGUMENT, identifierArgument(keyRegistry(descriptor)))
-                    .suggests((context, builder) -> SharedSuggestionProvider.suggest(
-                            collectionEntries(ConfigManager.getValue(descriptor)),
-                            builder))
+            return argument(KEY_ARGUMENT, IdentifierArgument.id())
+                    .suggests(collectionEntrySuggestions(descriptor))
                     .executes(context -> remove(
                             context,
                             descriptor.path(),
                             readArgument(context, KEY_ARGUMENT)));
         }
 
-        RequiredArgumentBuilder<CommandSourceStack, String> entry = argument(ENTRY_ARGUMENT, StringArgumentType.greedyString());
+        return argument(ENTRY_ARGUMENT, StringArgument.greedyString())
+                .suggests(collectionEntrySuggestions(descriptor))
+                .executes(context -> remove(
+                        context,
+                        descriptor.path(),
+                        readRawValue(context, ENTRY_ARGUMENT)));
+    }
 
-        entry.suggests((context, builder) ->
-                SharedSuggestionProvider.suggest(
-                        collectionEntries(ConfigManager.getValue(descriptor)),
-                        builder));
-
-        return entry.executes(context -> remove(
-                context,
-                descriptor.path(),
-                readRawValue(context, ENTRY_ARGUMENT)));
+    private static SuggestionProvider<CommandSourceStack> collectionEntrySuggestions(ConfigFieldDescriptor descriptor)
+    {
+        return SuggestionProviders.serverOnly((server, context, builder) -> SuggestionContext.suggest(
+                collectionEntries(ConfigManager.getValue(descriptor)),
+                builder));
     }
 
     private static RequiredArgumentBuilder<CommandSourceStack, ?> addEntryArgument(ConfigFieldDescriptor descriptor)
@@ -188,7 +198,7 @@ public final class ZbbConfigCommand
                             readArgument(context, ENTRY_ARGUMENT)));
         }
 
-        return argument(ENTRY_ARGUMENT, StringArgumentType.greedyString())
+        return argument(ENTRY_ARGUMENT, StringArgument.greedyString())
                 .executes(context -> add(
                         context,
                         descriptor,
@@ -202,8 +212,8 @@ public final class ZbbConfigCommand
                 ? ResourceLocationRegistry.NONE
                 : semantics.element());
 
-        return argument(ENTRY_ARGUMENT, StringArgumentType.greedyString())
-                .suggests((context, builder) ->
+        return argument(ENTRY_ARGUMENT, StringArgument.greedyString())
+                .suggests(SuggestionProviders.serverOnly((server, context, builder) ->
                 {
                     int offset = patternValueOffset(builder.getRemaining(), 0);
                     String remaining = builder.getRemaining().substring(offset);
@@ -211,7 +221,7 @@ public final class ZbbConfigCommand
                             && semantics.element() == ResourceLocationRegistry.ENTITY
                             && remaining.startsWith("@"))
                     {
-                        return SharedSuggestionProvider.suggest(
+                        return SuggestionContext.suggest(
                                 MOB_CATEGORY_SUGGESTIONS,
                                 builder.createOffset(builder.getStart() + offset));
                     }
@@ -223,7 +233,7 @@ public final class ZbbConfigCommand
                     return elementType.listSuggestions(
                             context,
                             builder.createOffset(builder.getStart() + offset));
-                })
+                }))
                 .executes(context -> add(
                         context,
                         descriptor,
@@ -249,18 +259,18 @@ public final class ZbbConfigCommand
         Range range = descriptor.range();
         return switch (descriptor.kind())
         {
-            case BOOLEAN -> scalarSetValueArgument("boolean", BoolArgumentType.bool(), descriptor);
+            case BOOLEAN -> scalarSetValueArgument("boolean", BooleanArgument.bool(), descriptor);
             case INT -> scalarSetValueArgument("integer", range == null
-                    ? IntegerArgumentType.integer()
-                    : IntegerArgumentType.integer((int) Math.ceil(range.min()), (int) Math.floor(range.max())), descriptor);
+                    ? IntegerArgument.integer()
+                    : IntegerArgument.integer((int) Math.ceil(range.min()), (int) Math.floor(range.max())), descriptor);
             case DOUBLE -> scalarSetValueArgument("number", range == null
-                    ? DoubleArgumentType.doubleArg()
-                    : DoubleArgumentType.doubleArg(range.min(), range.max()), descriptor);
+                    ? DoubleArgument.doubleArg()
+                    : DoubleArgument.doubleArg(range.min(), range.max()), descriptor);
             case FLOAT -> scalarSetValueArgument("number", range == null
-                    ? FloatArgumentType.floatArg()
-                    : FloatArgumentType.floatArg((float) range.min(), (float) range.max()), descriptor);
+                    ? FloatArgument.floatArg()
+                    : FloatArgument.floatArg((float) range.min(), (float) range.max()), descriptor);
             case RESOURCE_LOCATION -> scalarSetValueArgument("id", identifierArgument(valueRegistry(descriptor)), descriptor);
-            case STRING -> scalarSetValueArgument(VALUE_ARGUMENT, StringArgumentType.greedyString(), descriptor);
+            case STRING -> scalarSetValueArgument(VALUE_ARGUMENT, StringArgument.greedyString(), descriptor);
             case STRING_LIST, RESOURCE_LOCATION_PATTERN_LIST -> throw new IllegalArgumentException("SET is not supported for list fields");
             case RESOURCE_LOCATION_PAIR_MAP, RESOURCE_LOCATION_INT_PAIR_MAP -> mapSetValueArgument(descriptor);
         };
@@ -289,9 +299,9 @@ public final class ZbbConfigCommand
     {
         return switch (registry)
         {
-            case BLOCK -> ResourceKeyArgument.key(Registries.BLOCK);
-            case ENTITY -> ResourceKeyArgument.key(Registries.ENTITY_TYPE);
-            case DIMENSION -> ResourceKeyArgument.key(Registries.DIMENSION);
+            case BLOCK -> ResourceArgument.resource(Registries.BLOCK);
+            case ENTITY -> ResourceArgument.resource(Registries.ENTITY_TYPE);
+            case DIMENSION -> DimensionArgument.dimension();
             case NONE -> IdentifierArgument.id();
         };
     }
@@ -459,19 +469,22 @@ public final class ZbbConfigCommand
 
     private static String readRawValue(CommandContext<CommandSourceStack> context, String argument)
     {
-        return StringArgumentType.getString(context, argument).trim();
+        return StringArgument.getString(context, argument).trim();
     }
 
     private static String readArgument(CommandContext<CommandSourceStack> context, String argument)
     {
-        Object value = context.getArgument(argument, Object.class);
-        return value instanceof ResourceKey<?> key ? key.identifier().toString() : String.valueOf(value).trim();
+        return String.valueOf(readMapValue(context, argument)).trim();
     }
 
     private static Object readMapValue(CommandContext<CommandSourceStack> context, String argument)
     {
-        Object value = context.getArgument(argument, Object.class);
-        return value instanceof ResourceKey<?> key ? key.identifier().toString() : value;
+        return switch (context.getArgument(argument, Object.class))
+        {
+            case Holder.Reference<?> holder -> holder.key().identifier().toString();
+            case ResourceKey<?> key -> key.identifier().toString();
+            case Object value -> value;
+        };
     }
 
     private static int fail(CommandContext<CommandSourceStack> context, String message)
@@ -519,7 +532,7 @@ public final class ZbbConfigCommand
     private static ArgumentType<?> mapValueArgumentType(ConfigFieldDescriptor descriptor)
     {
         return descriptor.kind() == ConfigValueKind.RESOURCE_LOCATION_INT_PAIR_MAP
-                ? IntegerArgumentType.integer(0)
+                ? IntegerArgument.integer(0)
                 : identifierArgument(valueRegistry(descriptor));
     }
 

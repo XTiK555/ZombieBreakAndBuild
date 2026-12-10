@@ -1,59 +1,86 @@
 package com.tik.zbb.command;
 
 import com.mojang.brigadier.CommandDispatcher;
-import com.mojang.brigadier.ParseResults;
-import com.mojang.brigadier.arguments.BoolArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContextBuilder;
+import com.mojang.brigadier.exceptions.CommandSyntaxException;
+import com.mojang.brigadier.suggestion.Suggestion;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import com.mojang.brigadier.tree.ArgumentCommandNode;
 import com.mojang.brigadier.tree.CommandNode;
-import com.mojang.brigadier.tree.LiteralCommandNode;
+import com.mojang.brigadier.tree.RootCommandNode;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.arguments.ResourceKeyArgument;
+import net.minecraft.commands.ParseBox;
+import net.minecraft.commands.ParseContext;
+import net.minecraft.commands.SuggestionBox;
+import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.DimensionArgument;
+import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.ResourceArgument;
+import net.minecraft.commands.arguments.SerializableArgument;
+import net.minecraft.commands.arguments.ValidationWrapper;
+import net.minecraft.commands.suggestions.CustomSuggestion;
+import net.minecraft.commands.suggestions.ServerOnlyCustomSuggestion;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.Bootstrap;
+import net.minecraft.server.permissions.PermissionSet;
+import net.minecraft.world.flag.FeatureFlags;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Proxy;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ZbbConfigCommandTest
 {
+    private static ParseContext parseContext;
     private CommandDispatcher<CommandSourceStack> dispatcher;
+    private ParseBox parseBox;
 
     @BeforeAll
     static void bootstrapMinecraft()
     {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
+        parseContext = new ParseContext.Simple(
+                PermissionSet.ALL_PERMISSIONS,
+                RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY),
+                FeatureFlags.REGISTRY.allFlags(),
+                ValidationWrapper.Provider.LAZY);
     }
 
     @BeforeEach
-    void createDispatcherWithoutMinecraftPermissionChecks()
+    void registerCommand()
     {
-        CommandDispatcher<CommandSourceStack> productionDispatcher = new CommandDispatcher<>();
-        ZbbConfigCommand.register(productionDispatcher);
-
-        CommandNode<CommandSourceStack> productionConfig = productionDispatcher.getRoot()
-                .getChild("zbb")
-                .getChild("config");
-        LiteralCommandNode<CommandSourceStack> testConfig = LiteralArgumentBuilder
-                .<CommandSourceStack>literal("config")
-                .build();
-        for (CommandNode<CommandSourceStack> child : productionConfig.getChildren())
-        {
-            testConfig.addChild(child);
-        }
-
-        LiteralCommandNode<CommandSourceStack> testZbb = LiteralArgumentBuilder
-                .<CommandSourceStack>literal("zbb")
-                .then(testConfig)
-                .build();
         dispatcher = new CommandDispatcher<>();
-        dispatcher.getRoot().addChild(testZbb);
+        ZbbConfigCommand.register(dispatcher);
+        parseBox = ParseBox.fromFullTree(dispatcher);
+    }
+
+    @Test
+    void commandTreeIsAcceptedByMinecraftSuggestionSystem()
+    {
+        assertDoesNotThrow(() -> SuggestionBox.fromFullTree(dispatcher).dumpReport());
+    }
+
+    @Test
+    void configRequiresGamemasterPermission()
+    {
+        ParseContext withoutPermissions = new ParseContext.Simple(
+                PermissionSet.NO_PERMISSIONS,
+                parseContext.holderGetters(),
+                parseContext.enabledFeatures(),
+                ValidationWrapper.Provider.LAZY);
+
+        assertThrows(CommandSyntaxException.class, () -> parseBox.parse("zbb config reload", withoutPermissions).unpack());
+        assertParses("zbb config reload");
     }
 
     @Test
@@ -71,16 +98,13 @@ class ZbbConfigCommandTest
         CommandNode<CommandSourceStack> set = configCommand("set");
         assertNull(set.getChild("path"));
 
-        assertInstanceOf(BoolArgumentType.class, argumentType(set, "ai.alwaysSeeNearestPlayer", "boolean"));
-        IntegerArgumentType radius = assertInstanceOf(IntegerArgumentType.class,
-                argumentType(set, "balance.dangerousBlocksSearchRadius", "integer"));
-        assertEquals(0, radius.getMinimum());
-        assertEquals(16, radius.getMaximum());
-        assertInstanceOf(ResourceKeyArgument.class, argumentType(set, "blocks.fallbackPlaceBlockId", "id"));
-        assertTrue(dispatcher.getCompletionSuggestions(
-                        dispatcher.parse("zbb config set ai.alwaysSeeNearestPlayer ", null))
-                .join().getList().stream().map(suggestion -> suggestion.getText()).toList()
-                .containsAll(List.of("false", "true")));
+        assertInstanceOf(BooleanArgument.class, argumentType(set, "ai.alwaysSeeNearestPlayer", "boolean"));
+        assertInstanceOf(IntegerArgument.class, argumentType(set, "balance.dangerousBlocksSearchRadius", "integer"));
+        assertDoesNotParse("zbb config set balance.dangerousBlocksSearchRadius -1");
+        assertParses("zbb config set balance.dangerousBlocksSearchRadius 0");
+        assertParses("zbb config set balance.dangerousBlocksSearchRadius 16");
+        assertDoesNotParse("zbb config set balance.dangerousBlocksSearchRadius 17");
+        assertInstanceOf(ResourceArgument.class, argumentType(set, "blocks.fallbackPlaceBlockId", "id"));
     }
 
     @Test
@@ -91,11 +115,9 @@ class ZbbConfigCommandTest
         assertParses("zbb config set balance.blockDamage.blockHealthOverrideMap minecraft:stone 20");
         assertDoesNotParse("zbb config set blocks.dimensionPlaceBlockIdMap minecraft:overworld=minecraft:dirt");
 
-        CommandNode<CommandSourceStack> key = configCommand("set")
-                .getChild("blocks.dimensionPlaceBlockIdMap")
-                .getChild("key");
-        assertInstanceOf(ResourceKeyArgument.class, ((ArgumentCommandNode<?, ?>) key).getType());
-        assertInstanceOf(ResourceKeyArgument.class, ((ArgumentCommandNode<?, ?>) key.getChild("id")).getType());
+        CommandNode<CommandSourceStack> map = configCommand("set").getChild("blocks.dimensionPlaceBlockIdMap");
+        assertInstanceOf(DimensionArgument.class, argumentType(map.getChild("key")));
+        assertInstanceOf(ResourceArgument.class, argumentType(map.getChild("key").getChild("id")));
     }
 
     @Test
@@ -130,26 +152,26 @@ class ZbbConfigCommandTest
         assertDoesNotParse("zbb config remove blocks.dimensionPlaceBlockIdMap minecraft:overworld minecraft:stone");
 
         Object type = argumentType(configCommand("remove"), "blocks.dimensionPlaceBlockIdMap", "key");
-        assertInstanceOf(ResourceKeyArgument.class, type);
+        assertInstanceOf(IdentifierArgument.class, type);
     }
 
     @Test
-    void patternListsAcceptCodecCategoriesAndSuggestMobCategories()
+    void mapRemoveAcceptsKeysMissingFromTheRegistry()
+    {
+        assertParses("zbb config remove blocks.mobPlaceBlockIdOverrideMap removed_mod:zombie");
+        assertDoesNotParse("zbb config set blocks.mobPlaceBlockIdOverrideMap removed_mod:zombie minecraft:stone");
+    }
+
+    @Test
+    void patternListsAcceptCodecCategoriesAndSuggestMobCategories() throws CommandSyntaxException
     {
         assertParses("zbb config add ai.ignoreBreakEntityIdList @MONSTER");
         assertParses("zbb config remove ai.ignoreBreakEntityIdList !@CREATURE");
 
-        List<String> suggestions = dispatcher.getCompletionSuggestions(
-                        dispatcher.parse("zbb config add ai.ignoreBreakEntityIdList @m", null))
-                .join().getList().stream().map(suggestion -> suggestion.getText()).toList();
-        assertTrue(suggestions.contains("@monster"));
-
-        List<String> blockSuggestions = dispatcher.getCompletionSuggestions(
-                        dispatcher.parse("zbb config add blocks.dangerousBlockIdList @m", null))
-                .join().getList().stream().map(suggestion -> suggestion.getText()).toList();
-        assertFalse(blockSuggestions.contains("@monster"));
+        assertTrue(patternSuggestions("ai.ignoreBreakEntityIdList", "@m").contains("@monster"));
+        assertTrue(patternSuggestions("ai.ignoreBreakEntityIdList", "!@m").contains("@monster"));
+        assertFalse(patternSuggestions("blocks.dangerousBlockIdList", "@m").contains("@monster"));
     }
-
     @Test
     void wildcardIsPartOfPatternInsteadOfSuggestionModifier()
     {
@@ -183,23 +205,31 @@ class ZbbConfigCommandTest
 
     private void assertParses(String command)
     {
-        ParseResults<CommandSourceStack> result = dispatcher.parse(command, null);
-
-        assertFalse(result.getReader().canRead(), () -> "Unread command suffix: " + result.getReader().getRemaining());
-        assertTrue(result.getExceptions().isEmpty(), () -> "Parse exceptions: " + result.getExceptions());
-        assertNotNull(result.getContext().build(command).getCommand(), "Command has no executable node");
+        assertDoesNotThrow(() -> parseBox.parse(command, parseContext).unpack());
     }
 
     private void assertDoesNotParse(String command)
     {
-        ParseResults<CommandSourceStack> result = dispatcher.parse(command, null);
-        boolean completeExecutableCommand = !result.getReader().canRead()
-                && result.getExceptions().isEmpty()
-                && result.getContext().build(command).getCommand() != null;
-
-        assertFalse(completeExecutableCommand, "Unexpectedly parsed: " + command);
+        assertThrows(CommandSyntaxException.class, () -> parseBox.parse(command, parseContext).unpack());
     }
 
+    private List<String> patternSuggestions(String path, String input) throws CommandSyntaxException
+    {
+        ArgumentCommandNode<CommandSourceStack, ?> entry =
+                (ArgumentCommandNode<CommandSourceStack, ?>) configCommand("add").getChild(path).getChild("entry");
+        ServerOnlyCustomSuggestion suggestion = assertInstanceOf(ServerOnlyCustomSuggestion.class,
+                CustomSuggestion.unwrapOrThrow(entry.getCustomSuggestions()));
+        SuggestionContext source = (SuggestionContext) Proxy.newProxyInstance(
+                SuggestionContext.class.getClassLoader(),
+                new Class<?>[]{SuggestionContext.class},
+                (proxy, method, arguments) -> Suggestions.empty());
+
+        return suggestion.generate(
+                        null,
+                        new CommandContextBuilder<>(new CommandDispatcher<>(), source, new RootCommandNode<>(), 0).build(input),
+                        new SuggestionsBuilder(input, 0))
+                .join().getList().stream().map(Suggestion::getText).toList();
+    }
     private void assertNoModeNamesUnderValueCommand(String command)
     {
         String path = command.equals("set") ? "ai.alwaysSeeNearestPlayer" : "ai.affectedEntityIdList";
@@ -220,6 +250,11 @@ class ZbbConfigCommandTest
 
     private Object argumentType(CommandNode<CommandSourceStack> parent, String path, String argument)
     {
-        return ((ArgumentCommandNode<?, ?>) parent.getChild(path).getChild(argument)).getType();
+        return argumentType(parent.getChild(path).getChild(argument));
+    }
+
+    private Object argumentType(CommandNode<CommandSourceStack> node)
+    {
+        return SerializableArgument.unwrapOrThrow(((ArgumentCommandNode<?, ?>) node).getType());
     }
 }

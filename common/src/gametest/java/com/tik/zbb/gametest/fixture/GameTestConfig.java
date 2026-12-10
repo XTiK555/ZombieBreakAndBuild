@@ -6,6 +6,8 @@ import com.tik.zbb.config.ConfigManager;
 import com.tik.zbb.config.edit.ConfigEditRequest;
 import com.tik.zbb.config.edit.ConfigEditResult;
 import com.tik.zbb.config.schema.ConfigPath;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.ParseContext;
 import net.minecraft.gametest.framework.GameTestHelper;
 
 public final class GameTestConfig
@@ -60,8 +62,11 @@ public final class GameTestConfig
     {
         try
         {
-            return helper.getLevel().getServer().getCommands().getDispatcher().execute(
-                    command, helper.getLevel().getServer().createCommandSourceStack());
+            CommandSourceStack source = helper.getLevel().getServer().createCommandSourceStack();
+            return helper.getLevel().getServer().getCommands().parseBox()
+                    .parse(command, ParseContext.of(source))
+                    .unpack()
+                    .executeAll(source, (context, success, result) -> {});
         }
         catch (CommandSyntaxException exception)
         {
