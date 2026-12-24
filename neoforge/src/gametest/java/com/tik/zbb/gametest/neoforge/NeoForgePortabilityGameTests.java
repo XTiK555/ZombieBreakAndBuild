@@ -57,7 +57,7 @@ public final class NeoForgePortabilityGameTests
             Holder<TestEnvironmentDefinition<?>> environment = environments.computeIfAbsent(environmentId,
                     id -> event.registerEnvironment(Identifier.parse(id)));
             event.registerTest(Identifier.fromNamespaceAndPath(namespace, scenario.id()),
-                    new FunctionGameTestInstance(function.getKey(),
+                    new FunctionGameTestInstance(function.key(),
                             new TestData<>(environment, TEST_STRUCTURE, scenario.maxTicks(), 0, true, Rotation.NONE)));
         });
     }
